@@ -1,7 +1,9 @@
 use crate::audio_toolkit::{apply_custom_words, filter_transcription_output};
 use crate::managers::model::{EngineType, ModelManager};
+use crate::remote_transcription;
 use crate::settings::{
-    get_settings, ModelUnloadTimeout, OrtAcceleratorSetting, WhisperAcceleratorSetting,
+    get_settings, ModelUnloadTimeout, OrtAcceleratorSetting, TranscriptionBackend,
+    WhisperAcceleratorSetting,
 };
 use anyhow::Result;
 use log::{debug, error, info, warn};
@@ -421,6 +423,11 @@ impl TranscriptionManager {
 
     /// Kicks off the model loading in a background thread if it's not already loaded
     pub fn initiate_model_load(&self) {
+        let settings = get_settings(&self.app_handle);
+        if settings.transcription_backend == TranscriptionBackend::Remote {
+            return;
+        }
+
         let mut is_loading = self.is_loading.lock().unwrap();
         if *is_loading || self.is_model_loaded() {
             return;
@@ -464,6 +471,61 @@ impl TranscriptionManager {
             return Ok(String::new());
         }
 
+        // Get current settings for configuration
+        let settings = get_settings(&self.app_handle);
+
+        if settings.transcription_backend == TranscriptionBackend::Remote {
+            let remote_language = match settings.selected_language.as_str() {
+                "auto" => None,
+                "zh-Hans" | "zh-Hant" => Some("zh".to_string()),
+                other => Some(other.to_string()),
+            };
+
+            let remote_result = tokio::runtime::Handle::current()
+                .block_on(remote_transcription::transcribe_remote(
+                    &audio,
+                    &settings.remote_whisper_url,
+                    &settings.remote_whisper_model,
+                    remote_language.as_deref(),
+                ))
+                .map_err(|e| {
+                    anyhow::anyhow!(
+                        "Remote transcription failed: {}. Check the remote server or switch to local mode.",
+                        e
+                    )
+                })?;
+
+            let corrected_result = if !settings.custom_words.is_empty() {
+                apply_custom_words(
+                    &remote_result,
+                    &settings.custom_words,
+                    settings.word_correction_threshold,
+                )
+            } else {
+                remote_result
+            };
+
+            let final_result = filter_transcription_output(
+                &corrected_result,
+                &settings.app_language,
+                &settings.custom_filler_words,
+            );
+
+            let et = std::time::Instant::now();
+            info!(
+                "Remote transcription completed in {}ms",
+                (et - st).as_millis()
+            );
+
+            if final_result.is_empty() {
+                info!("Transcription result is empty");
+            } else {
+                info!("Transcription result: {}", final_result);
+            }
+
+            return Ok(final_result);
+        }
+
         // Check if model is loaded, if not try to load it
         {
             // If the model is loading, wait for it to complete.
@@ -477,10 +539,6 @@ impl TranscriptionManager {
                 return Err(anyhow::anyhow!("Model is not loaded for transcription."));
             }
         }
-
-        // Get current settings for configuration
-        let settings = get_settings(&self.app_handle);
-
         // Validate selected language against the model's supported languages.
         // If the language isn't supported, fall back to "auto" to prevent errors.
         let validated_language = if settings.selected_language == "auto" {

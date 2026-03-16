@@ -23,7 +23,7 @@ use tauri_plugin_autostart::ManagerExt;
 use crate::settings::APPLE_INTELLIGENCE_DEFAULT_MODEL_ID;
 use crate::settings::{
     self, get_settings, AutoSubmitKey, ClipboardHandling, KeyboardImplementation, LLMPrompt,
-    OverlayPosition, PasteMethod, ShortcutBinding, SoundTheme, TypingTool,
+    OverlayPosition, PasteMethod, ShortcutBinding, SoundTheme, TranscriptionBackend, TypingTool,
     APPLE_INTELLIGENCE_PROVIDER_ID,
 };
 use crate::tray;
@@ -530,6 +530,57 @@ pub fn change_translate_to_english_setting(app: AppHandle, enabled: bool) -> Res
 pub fn change_selected_language_setting(app: AppHandle, language: String) -> Result<(), String> {
     let mut settings = settings::get_settings(&app);
     settings.selected_language = language;
+    settings::write_settings(&app, settings);
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn change_transcription_backend_setting(
+    app: AppHandle,
+    backend: String,
+) -> Result<(), String> {
+    let mut settings = settings::get_settings(&app);
+    settings.transcription_backend = match backend.as_str() {
+        "local" => TranscriptionBackend::Local,
+        "remote" => TranscriptionBackend::Remote,
+        other => {
+            warn!(
+                "Invalid transcription backend '{}', defaulting to local",
+                other
+            );
+            TranscriptionBackend::Local
+        }
+    };
+    settings::write_settings(&app, settings.clone());
+
+    if settings.transcription_backend == TranscriptionBackend::Remote {
+        let transcription_manager =
+            app.state::<std::sync::Arc<crate::managers::transcription::TranscriptionManager>>();
+        if transcription_manager.is_model_loaded() {
+            transcription_manager
+                .unload_model()
+                .map_err(|e| format!("Failed to unload local model after switching backend: {}", e))?;
+        }
+    }
+
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn change_remote_whisper_url_setting(app: AppHandle, url: String) -> Result<(), String> {
+    let mut settings = settings::get_settings(&app);
+    settings.remote_whisper_url = url;
+    settings::write_settings(&app, settings);
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn change_remote_whisper_model_setting(app: AppHandle, model: String) -> Result<(), String> {
+    let mut settings = settings::get_settings(&app);
+    settings.remote_whisper_model = model;
     settings::write_settings(&app, settings);
     Ok(())
 }

@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import type {
   AppSettings as Settings,
   AudioDevice,
+  TranscriptionBackend,
   WhisperAcceleratorSetting,
   OrtAcceleratorSetting,
 } from "@/bindings";
@@ -111,6 +112,12 @@ const settingUpdaters: {
     commands.changeTranslateToEnglishSetting(value as boolean),
   selected_language: (value) =>
     commands.changeSelectedLanguageSetting(value as string),
+  transcription_backend: (value) =>
+    commands.changeTranscriptionBackendSetting(value as TranscriptionBackend),
+  remote_whisper_url: (value) =>
+    commands.changeRemoteWhisperUrlSetting(value as string),
+  remote_whisper_model: (value) =>
+    commands.changeRemoteWhisperModelSetting(value as string),
   overlay_position: (value) =>
     commands.changeOverlayPositionSetting(value as string),
   debug_mode: (value) => commands.changeDebugModeSetting(value as boolean),

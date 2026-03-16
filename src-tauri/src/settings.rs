@@ -169,12 +169,25 @@ pub enum KeyboardImplementation {
     HandyKeys,
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum TranscriptionBackend {
+    Local,
+    Remote,
+}
+
 impl Default for KeyboardImplementation {
     fn default() -> Self {
         #[cfg(target_os = "linux")]
         return KeyboardImplementation::Tauri;
         #[cfg(not(target_os = "linux"))]
         return KeyboardImplementation::HandyKeys;
+    }
+}
+
+impl Default for TranscriptionBackend {
+    fn default() -> Self {
+        TranscriptionBackend::Local
     }
 }
 
@@ -322,6 +335,12 @@ pub struct AppSettings {
     pub update_checks_enabled: bool,
     #[serde(default = "default_model")]
     pub selected_model: String,
+    #[serde(default)]
+    pub transcription_backend: TranscriptionBackend,
+    #[serde(default = "default_remote_whisper_url")]
+    pub remote_whisper_url: String,
+    #[serde(default = "default_remote_whisper_model")]
+    pub remote_whisper_model: String,
     #[serde(default = "default_always_on_microphone")]
     pub always_on_microphone: bool,
     #[serde(default)]
@@ -399,6 +418,14 @@ pub struct AppSettings {
 
 fn default_model() -> String {
     "".to_string()
+}
+
+fn default_remote_whisper_url() -> String {
+    "http://192.168.50.2:9000".to_string()
+}
+
+fn default_remote_whisper_model() -> String {
+    "deepdml/faster-whisper-large-v3-turbo-ct2".to_string()
 }
 
 fn default_always_on_microphone() -> bool {
@@ -725,6 +752,9 @@ pub fn get_default_settings() -> AppSettings {
         autostart_enabled: default_autostart_enabled(),
         update_checks_enabled: default_update_checks_enabled(),
         selected_model: "".to_string(),
+        transcription_backend: TranscriptionBackend::default(),
+        remote_whisper_url: default_remote_whisper_url(),
+        remote_whisper_model: default_remote_whisper_model(),
         always_on_microphone: false,
         selected_microphone: None,
         clamshell_microphone: None,
@@ -904,5 +934,16 @@ mod tests {
         let settings = get_default_settings();
         assert!(!settings.auto_submit);
         assert_eq!(settings.auto_submit_key, AutoSubmitKey::Enter);
+    }
+
+    #[test]
+    fn default_settings_use_local_transcription_backend() {
+        let settings = get_default_settings();
+        assert_eq!(settings.transcription_backend, TranscriptionBackend::Local);
+        assert_eq!(settings.remote_whisper_url, "http://192.168.50.2:9000");
+        assert_eq!(
+            settings.remote_whisper_model,
+            "deepdml/faster-whisper-large-v3-turbo-ct2"
+        );
     }
 }

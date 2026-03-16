@@ -1,4 +1,5 @@
 use crate::managers::transcription::TranscriptionManager;
+use crate::remote_transcription;
 use crate::settings::{get_settings, write_settings, ModelUnloadTimeout};
 use serde::Serialize;
 use specta::Type;
@@ -37,4 +38,16 @@ pub fn unload_model_manually(
     transcription_manager
         .unload_model()
         .map_err(|e| format!("Failed to unload model: {}", e))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn test_remote_whisper(url: String) -> Result<bool, String> {
+    remote_transcription::check_remote_health(&url).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_remote_whisper_models(url: String) -> Result<Vec<String>, String> {
+    remote_transcription::get_remote_models(&url).await
 }
