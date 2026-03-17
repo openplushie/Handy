@@ -138,6 +138,65 @@ if (-not (Test-Command "bun")) {
 $bunVer = (& bun --version 2>&1) -join ""
 Write-Host "Bun: OK ($bunVer)" -ForegroundColor Green
 
+# -- Step 5b: LLVM (needed by bindgen for Rust FFI bindings) --
+Write-Step "5b" "Checking LLVM / libclang..."
+Refresh-Path
+$llvmBin = Join-Path $env:ProgramFiles "LLVM\bin"
+if (Test-Path (Join-Path $llvmBin "libclang.dll")) {
+    Write-Host "LLVM: OK (found libclang.dll)" -ForegroundColor Green
+} else {
+    Write-Host "Installing LLVM (needed for Rust bindgen)..." -ForegroundColor Yellow
+    winget install --id LLVM.LLVM -e --accept-source-agreements --accept-package-agreements --silent 2>&1 | Out-Host
+    Refresh-Path
+}
+# Ensure LIBCLANG_PATH is set for this session and permanently
+if (-not $env:LIBCLANG_PATH) {
+    $env:LIBCLANG_PATH = $llvmBin
+}
+if (-not [System.Environment]::GetEnvironmentVariable("LIBCLANG_PATH", "User")) {
+    [System.Environment]::SetEnvironmentVariable("LIBCLANG_PATH", $llvmBin, "User")
+}
+Write-Host "LIBCLANG_PATH: $env:LIBCLANG_PATH" -ForegroundColor Green
+
+# -- Step 5c: Vulkan SDK (needed by whisper-rs for GPU acceleration) --
+Write-Step "5c" "Checking Vulkan SDK..."
+Refresh-Path
+if ($env:VULKAN_SDK -and (Test-Path $env:VULKAN_SDK)) {
+    Write-Host "Vulkan SDK: OK ($env:VULKAN_SDK)" -ForegroundColor Green
+} else {
+    Write-Host "Installing Vulkan SDK (needed for GPU-accelerated Whisper)..." -ForegroundColor Yellow
+    winget install --id KhronosGroup.VulkanSDK -e --accept-source-agreements --accept-package-agreements --silent 2>&1 | Out-Host
+    Refresh-Path
+    # Vulkan SDK installer sets VULKAN_SDK as machine env var; pick it up
+    $vulkanFromMachine = [System.Environment]::GetEnvironmentVariable("VULKAN_SDK", "Machine")
+    if ($vulkanFromMachine) { $env:VULKAN_SDK = $vulkanFromMachine }
+}
+if (-not $env:VULKAN_SDK) {
+    # Try common default path
+    $defaultVulkan = "C:\VulkanSDK"
+    $latestVulkan = Get-ChildItem $defaultVulkan -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 1
+    if ($latestVulkan) { $env:VULKAN_SDK = $latestVulkan.FullName }
+}
+Write-Host "VULKAN_SDK: $env:VULKAN_SDK" -ForegroundColor Green
+
+# -- Step 5d: CMake (needed to build whisper.cpp C library) --
+Write-Step "5d" "Checking CMake..."
+Refresh-Path
+if (-not (Test-Command "cmake")) {
+    Write-Host "Installing CMake..." -ForegroundColor Yellow
+    winget install --id Kitware.CMake -e --accept-source-agreements --accept-package-agreements --silent 2>&1 | Out-Host
+    Refresh-Path
+    # CMake default install path
+    $cmakeBin = Join-Path $env:ProgramFiles "CMake\bin"
+    if (Test-Path $cmakeBin) { $env:Path += ";$cmakeBin" }
+}
+if (-not (Test-Command "cmake")) {
+    Write-Host "FAILED: CMake install did not succeed. Please install CMake manually and re-run." -ForegroundColor Red
+    exit 1
+}
+$cmakeVer = (& cmake --version 2>&1 | Select-Object -First 1) -join ""
+Write-Host "CMake: OK ($cmakeVer)" -ForegroundColor Green
+
 # -- Step 6: Clone / Update Repo --
 Write-Step 6 "Getting source code..."
 $gitDir = Join-Path $INSTALL_DIR ".git"
