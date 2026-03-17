@@ -5,7 +5,10 @@
     Run this in PowerShell as Administrator. It handles everything.
 #>
 
-$ErrorActionPreference = "Stop"
+# NOTE: We use "Continue" globally because native .exe commands (git, rustup, winget, bun)
+# write progress/info to stderr, and "Stop" treats ANY stderr as a terminating error.
+# We check $LASTEXITCODE manually after critical commands instead.
+$ErrorActionPreference = "Continue"
 $ProgressPreference = "SilentlyContinue"
 
 $GITEA = "http://192.168.50.8:3200"
@@ -29,6 +32,13 @@ function Refresh-Path {
     $env:Path = "$machinePath;$userPath"
 }
 
+function Assert-Exit($msg) {
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "FAILED: $msg (exit code $LASTEXITCODE)" -ForegroundColor Red
+        exit 1
+    }
+}
+
 # -- Preflight --
 Write-Host ""
 Write-Host "========================================" -ForegroundColor Yellow
@@ -43,11 +53,15 @@ Write-Host ""
 Write-Step 1 "Checking Git..."
 if (-not (Test-Command "git")) {
     Write-Host "Installing Git..." -ForegroundColor Yellow
-    winget install --id Git.Git -e --accept-source-agreements --accept-package-agreements --silent
+    winget install --id Git.Git -e --accept-source-agreements --accept-package-agreements --silent 2>&1 | Out-Host
     Refresh-Path
     if (-not (Test-Command "git")) {
         $gitPath = Join-Path $env:ProgramFiles "Git\cmd"
         if (Test-Path $gitPath) { $env:Path += ";$gitPath" }
+    }
+    if (-not (Test-Command "git")) {
+        Write-Host "FAILED: Git install did not succeed. Please install Git manually and re-run." -ForegroundColor Red
+        exit 1
     }
 }
 Write-Host "Git: OK" -ForegroundColor Green
@@ -60,12 +74,17 @@ if (Test-Path $cargoDir) { $env:Path += ";$cargoDir" }
 if (-not (Test-Command "rustup")) {
     Write-Host "Installing Rust via rustup..." -ForegroundColor Yellow
     $rustupInit = Join-Path $env:TEMP "rustup-init.exe"
-    Invoke-WebRequest -Uri "https://win.rustup.rs/x86_64" -OutFile $rustupInit
-    & $rustupInit -y --default-toolchain stable 2>&1 | Out-Null
+    Invoke-WebRequest -Uri "https://win.rustup.rs/x86_64" -OutFile $rustupInit -ErrorAction Stop
+    & $rustupInit -y --default-toolchain stable 2>&1 | Out-Host
     $env:Path += ";$cargoDir"
 }
-& rustup default stable 2>&1 | Out-Null
-$rustVer = & rustc --version
+# rustup writes info messages to stderr - this is normal, ignore stderr
+& rustup default stable 2>&1 | Out-Host
+if (-not (Test-Command "rustc")) {
+    Write-Host "FAILED: Rust install did not succeed." -ForegroundColor Red
+    exit 1
+}
+$rustVer = (& rustc --version 2>&1) -join ""
 Write-Host "Rust: OK ($rustVer)" -ForegroundColor Green
 
 # -- Step 3: Visual Studio Build Tools --
@@ -73,14 +92,14 @@ Write-Step 3 "Checking C++ build tools..."
 $vsWherePath = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
 $hasCpp = $false
 if (Test-Path $vsWherePath) {
-    $vsInstalls = & $vsWherePath -products * -requires Microsoft.VisualCpp.Tools.HostX64.TargetX64 -property installationPath 2>$null
+    $vsInstalls = & $vsWherePath -products * -requires Microsoft.VisualCpp.Tools.HostX64.TargetX64 -property installationPath 2>&1
     if ($vsInstalls) { $hasCpp = $true }
 }
 if (-not $hasCpp) {
     Write-Host "Installing Visual Studio Build Tools with C++ workload..." -ForegroundColor Yellow
     Write-Host "(This is the big one - ~2-3 GB download)" -ForegroundColor DarkYellow
     $overrideArgs = '--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended'
-    winget install --id Microsoft.VisualStudio.2022.BuildTools -e --accept-source-agreements --accept-package-agreements --silent --override $overrideArgs
+    winget install --id Microsoft.VisualStudio.2022.BuildTools -e --accept-source-agreements --accept-package-agreements --silent --override $overrideArgs 2>&1 | Out-Host
     Write-Host "C++ Build Tools: Installed" -ForegroundColor Green
 } else {
     Write-Host "C++ Build Tools: OK" -ForegroundColor Green
@@ -91,10 +110,14 @@ Write-Step 4 "Checking Node.js..."
 Refresh-Path
 if (-not (Test-Command "node")) {
     Write-Host "Installing Node.js LTS..." -ForegroundColor Yellow
-    winget install --id OpenJS.NodeJS.LTS -e --accept-source-agreements --accept-package-agreements --silent
+    winget install --id OpenJS.NodeJS.LTS -e --accept-source-agreements --accept-package-agreements --silent 2>&1 | Out-Host
     Refresh-Path
 }
-$nodeVer = & node --version
+if (-not (Test-Command "node")) {
+    Write-Host "FAILED: Node.js install did not succeed." -ForegroundColor Red
+    exit 1
+}
+$nodeVer = (& node --version 2>&1) -join ""
 Write-Host "Node.js: OK ($nodeVer)" -ForegroundColor Green
 
 # -- Step 5: Bun --
@@ -104,11 +127,15 @@ $bunDir = Join-Path $env:USERPROFILE ".bun\bin"
 if (Test-Path $bunDir) { $env:Path += ";$bunDir" }
 if (-not (Test-Command "bun")) {
     Write-Host "Installing Bun..." -ForegroundColor Yellow
-    powershell -c "irm bun.sh/install.ps1 | iex"
+    powershell -c "irm bun.sh/install.ps1 | iex" 2>&1 | Out-Host
     if (Test-Path $bunDir) { $env:Path += ";$bunDir" }
     Refresh-Path
 }
-$bunVer = & bun --version
+if (-not (Test-Command "bun")) {
+    Write-Host "FAILED: Bun install did not succeed." -ForegroundColor Red
+    exit 1
+}
+$bunVer = (& bun --version 2>&1) -join ""
 Write-Host "Bun: OK ($bunVer)" -ForegroundColor Green
 
 # -- Step 6: Clone / Update Repo --
@@ -117,16 +144,18 @@ $gitDir = Join-Path $INSTALL_DIR ".git"
 if (Test-Path $gitDir) {
     Write-Host "Repo exists, pulling latest..." -ForegroundColor Yellow
     Push-Location $INSTALL_DIR
-    git fetch origin
-    git checkout $BRANCH
-    git pull origin $BRANCH
+    & git fetch origin 2>&1 | Out-Host
+    & git checkout $BRANCH 2>&1 | Out-Host
+    & git pull origin $BRANCH 2>&1 | Out-Host
     Pop-Location
 } else {
     Write-Host "Cloning from Gitea..." -ForegroundColor Yellow
     if (Test-Path $INSTALL_DIR) { Remove-Item $INSTALL_DIR -Recurse -Force }
-    git clone "$GITEA/$REPO.git" $INSTALL_DIR
+    & git clone "$GITEA/$REPO.git" $INSTALL_DIR 2>&1 | Out-Host
+    Assert-Exit "git clone failed"
     Push-Location $INSTALL_DIR
-    git checkout $BRANCH
+    & git checkout $BRANCH 2>&1 | Out-Host
+    Assert-Exit "git checkout failed"
     Pop-Location
 }
 Write-Host "Source: OK" -ForegroundColor Green
@@ -134,7 +163,8 @@ Write-Host "Source: OK" -ForegroundColor Green
 # -- Step 7: Install JS deps --
 Write-Step 7 "Installing JavaScript dependencies..."
 Push-Location $INSTALL_DIR
-bun install
+& bun install 2>&1 | Out-Host
+Assert-Exit "bun install failed"
 Write-Host "Dependencies: OK" -ForegroundColor Green
 
 # -- Step 8: Build --
@@ -143,17 +173,21 @@ Write-Host ""
 Write-Host "  Compiling Rust + bundling frontend..." -ForegroundColor DarkYellow
 Write-Host "  Go grab a coffee. Seriously." -ForegroundColor DarkYellow
 Write-Host ""
-bun tauri build 2>&1 | Tee-Object -Variable buildOutput
+& bun tauri build 2>&1 | Out-Host
+Assert-Exit "bun tauri build failed"
 Pop-Location
 
 # -- Step 9: Find and run installer --
 Write-Step 9 "Finding installer..."
-$nsisPath = Join-Path $INSTALL_DIR "src-tauri\target\release\bundle\nsis"
-$msiPath  = Join-Path $INSTALL_DIR "src-tauri\target\release\bundle\msi"
+$nsisPath = Join-Path $INSTALL_DIR (Join-Path "src-tauri" (Join-Path "target" (Join-Path "release" (Join-Path "bundle" "nsis"))))
+$msiPath  = Join-Path $INSTALL_DIR (Join-Path "src-tauri" (Join-Path "target" (Join-Path "release" (Join-Path "bundle" "msi"))))
 
-$installer = Get-ChildItem (Join-Path $nsisPath "*setup*.exe") -ErrorAction SilentlyContinue | Select-Object -First 1
-if (-not $installer) {
-    $installer = Get-ChildItem (Join-Path $msiPath "*.msi") -ErrorAction SilentlyContinue | Select-Object -First 1
+$installer = $null
+if (Test-Path $nsisPath) {
+    $installer = Get-ChildItem -Path $nsisPath -Filter "*setup*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+}
+if ((-not $installer) -and (Test-Path $msiPath)) {
+    $installer = Get-ChildItem -Path $msiPath -Filter "*.msi" -ErrorAction SilentlyContinue | Select-Object -First 1
 }
 
 if ($installer) {
@@ -176,10 +210,10 @@ if ($installer) {
     Write-Host ""
 
     $desktopCopy = Join-Path $env:USERPROFILE "Desktop\Handy-Installer.exe"
-    Copy-Item $installer.FullName $desktopCopy -Force
+    Copy-Item $installer.FullName $desktopCopy -Force -ErrorAction SilentlyContinue
     Write-Host "Installer also copied to Desktop: $desktopCopy" -ForegroundColor DarkGray
 } else {
     Write-Host "Build completed but could not find installer automatically." -ForegroundColor Red
-    $bundlePath = Join-Path $INSTALL_DIR "src-tauri\target\release\bundle"
+    $bundlePath = Join-Path $INSTALL_DIR (Join-Path "src-tauri" (Join-Path "target" (Join-Path "release" "bundle")))
     Write-Host "Check: $bundlePath" -ForegroundColor Yellow
 }
